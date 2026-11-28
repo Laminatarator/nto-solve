@@ -13,6 +13,8 @@ package ru.nto.guestmanagement.mobile.task.a3
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import ru.nto.guestmanagement.mobile.data.PassRepository
 import ru.nto.guestmanagement.mobile.model.PassScreenState
 
@@ -21,17 +23,56 @@ class PassLoadController(
     private val repository: PassRepository,
     private val scope: CoroutineScope,
 ) {
-    val state: StateFlow<PassScreenState> = MutableStateFlow(PassScreenState.InitialLoading)
+    private val stateFlow = MutableStateFlow<PassScreenState>(PassScreenState.InitialLoading)
+    val state: StateFlow<PassScreenState> = stateFlow.asStateFlow()
+
+    private var started = false
+    private var isLoading = false
 
     fun start() {
-        // TODO A3
+        if (started || isLoading) return
+        started = true
+        loadInitial()
     }
 
     fun refresh() {
-        // TODO A3
+        if (isLoading) return
+        val current = stateFlow.value
+        if (current !is PassScreenState.Content) return
+
+        stateFlow.value = current.copy(isRefreshing = true)
+        isLoading = true
+        scope.launch {
+            val result = repository.load()
+            isLoading = false
+            val newData = result.getOrNull()
+            stateFlow.value = if (newData == null) {
+                current.copy(isRefreshing = false, isOffline = true)
+            } else {
+                PassScreenState.Content(newData, isRefreshing = false, isOffline = false)
+            }
+        }
     }
 
     fun retry() {
-        // TODO A3
+        if (isLoading) return
+        if (stateFlow.value !is PassScreenState.InitialError) return
+        loadInitial()
     }
+
+    private fun loadInitial() {
+        stateFlow.value = PassScreenState.InitialLoading
+        isLoading = true
+        scope.launch {
+            val result = repository.load()
+            isLoading = false
+            stateFlow.value = result.fold(
+                onSuccess = { PassScreenState.Content(it, isRefreshing = false, isOffline = false) },
+                onFailure = { PassScreenState.InitialError(it.errorText()) },
+            )
+        }
+    }
+
+    private fun Throwable.errorText(): String =
+        message?.takeIf { it.isNotBlank() } ?: "Не удалось загрузить пропуск"
 }
